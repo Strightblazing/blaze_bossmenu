@@ -379,7 +379,7 @@ let D = {
   onDutyList: [['Dr. Steven Blaze', 'Chief'], ['Mike Kerr', 'EMT'], ['Ana Lopez', 'Paramedic']],
   announcement: { message: 'Training night Thursday 8pm at Pillbox. Bring your trauma kit.', by: 'Dr. Steven Blaze', at: '11-13-2026' },
   phone: '(555) 014-2290', email: 'jane.doe@ems.ls',
-  fullName: 'Emergency Medical Services', jobType: 'Medical', rankPos: 2, rankCount: 5, employedDays: 42, employedSince: '10-03-2026',
+  fullName: 'Emergency Medical Services', jobLabel: 'San Andreas Fire & Medical Department', jobType: 'Medical', rankPos: 2, rankCount: 5, employedDays: 42, employedSince: '10-03-2026',
   pay: 500, record: { commendations: 2, writeups: 0 }, staffTotal: 12, appsWaiting: 3, eotw: 'Jane Doe',
 };
 let methods = ['tap', 'swipe', 'keypad'], method = 'tap', clockedAt = null, busy = false;
@@ -452,7 +452,7 @@ function render() {
   if (D.callsign) facts.push(['Callsign', esc(D.callsign)]);
   if (D.phone) facts.push(['Phone', esc(D.phone)]);
   if (D.email) facts.push(['Email', esc(D.email)]);
-  facts.push(['Department', esc(D.dept) + (D.jobType ? '<small>' + esc(D.jobType) + '</small>' : '')]);
+  facts.push(['Department', esc(D.jobLabel || D.dept) + (D.jobType ? '<small>' + esc(D.jobType) + '</small>' : '')]);
   facts.push(['Employed', D.employedDays != null ? (D.employedDays === 0 ? 'Started today' : D.employedDays + ' day' + (D.employedDays === 1 ? '' : 's')) + (D.employedSince ? '<small>since ' + esc(D.employedSince) + '</small>' : '') : 'Before records began']);
   if (D.pay) facts.push(['Pay', money(D.pay) + '<small>per paycheck</small>']);
   if (D.record) facts.push(['Record', D.record.commendations + ' commendation' + (D.record.commendations === 1 ? '' : 's') + ' · ' + D.record.writeups + ' write-up' + (D.record.writeups === 1 ? '' : 's')]);

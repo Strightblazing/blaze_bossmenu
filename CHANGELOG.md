@@ -7,6 +7,8 @@
   or a `toggle` function. It only shows again if it was on before. Off by default (`hud.hideInMenus = false`).
   Other scripts can use it too: `exports.blaze_bossmenu:HideHud(true / false)` (for example while examining a patient).
   HUDs can also listen to the client event `blaze_bossmenu:client:hud`. `placementHud` still works for older configs.
+- Time clock: the **Department** line shows the job's label from your framework job data (for example
+  "San Andreas Fire & Medical Department"), falling back to the boss menu label from config.lua.
 
 ## 1.2.4
 

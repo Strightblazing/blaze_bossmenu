@@ -871,7 +871,7 @@ if DUTY.enabled then
             employedDays = mem and tonumber(mem.days) or nil, employedSince = mem and mem.since or nil,
             pay = mine and tonumber(mine.payment) or nil, record = record,
             staffTotal = #Bridge.GetMembers('job', job), appsWaiting = appsWaiting and tonumber(appsWaiting) or nil, eotw = eotwName,
-            dept = label('job', job), name = Bridge.GetName(src), rank = mine and mine.name or tostring(grade),
+            dept = label('job', job), jobLabel = shared.label, name = Bridge.GetName(src), rank = mine and mine.name or tostring(grade),
             callsign = MySQL.scalar.await('SELECT callsign FROM blaze_boss_callsigns WHERE citizenid = ? AND job = ?', { cid, job }),
             id = cid:sub(-5):upper(), pin = pinOf(cid), virtual = true,
             onDuty = onDuty, shiftSeconds = onDuty and live or 0,
