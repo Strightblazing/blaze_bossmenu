@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **More than one application per job:** next to the normal Hiring application, add others with
+  `applicationTypes` on a job in config.lua, for example **Command** for current members (the EMS example has it).
+  Each has its own form (built in game), open / closed switch, who can apply (`members`, `minGrade`), who can review
+  (`reviewGrade`) and what Accept does (`onAccept = 'promote'` promotes them to the rank you pick, `'hire'` hires).
+  Applicants pick which application at the application point. The Applications menu has an Application filter
+  (All, Hiring, Command with open counts), applicant lines and the detail show the type, and Hiring settings has a
+  switch and form per application. Notices, phone mails, My applications and the phone / tablet app name the type.
+  Older applications count as Hiring; the database column is added automatically.
 - **Hide your HUD** while boss menu screens are open (menus, forms, popups, the contract, the time clock) and while
   placing points: `hud` in config.lua names your HUD's export (`{ resource, set, isVisible }` or `{ resource, hide, show }`),
   or a `toggle` function. It only shows again if it was on before. Off by default (`hud.hideInMenus = false`).

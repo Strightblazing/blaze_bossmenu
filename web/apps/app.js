@@ -439,7 +439,7 @@
         '<div class="list">' + (rows.length ? rows.map(function (a) {
           var st = STATUS[a.status] || [a.status, ''];
           return '<div class="row click' + (S.sub === a.id ? ' sel' : '') + '" data-id="' + a.id + '"><div class="av">' + esc(initials(a.name)) + '</div><div class="who"><b>' + esc(a.name) + '</b><small>Sent ' + esc(a.created) +
-            '</small></div><div class="side"><span class="tag ' + st[1] + '">' + st[0] + '</span></div></div>';
+            '</small></div><div class="side">' + (a.typeLabel ? '<span class="tag">' + esc(a.typeLabel) + '</span> ' : '') + '<span class="tag ' + st[1] + '">' + st[0] + '</span></div></div>';
         }).join('') : '<div class="empty">No applications here.</div>') + '</div>';
       var el = wide() ? main(split(listHtml, S.sub ? '<div class="loading">Loading…</div>' : pickHint('Pick an application to read it and decide.'))) : main(listHtml);
       el.querySelectorAll('[data-f]').forEach(function (b) { b.onclick = function () { S.filter = b.getAttribute('data-f'); S.sub = null; apps().catch(failed); }; });
@@ -464,13 +464,13 @@
       var votes = a.votes ? '<div class="bar"><span class="tag green">' + a.votes.up + ' for</span><span class="tag red">' + a.votes.down + ' against</span><span class="grow"></span>' +
         '<button class="btn good" data-vote="1"' + (a.votes.mine === 1 ? ' disabled' : '') + '>Vote for</button><button class="btn bad" data-vote="-1"' + (a.votes.mine === -1 ? ' disabled' : '') + '>Vote against</button></div>' : '';
       var el = pane((wide() ? '' : '<button class="back" id="back">&#8592; Applications</button>') +
-        '<div class="bar"><h2 class="grow" style="margin:0;text-transform:none;letter-spacing:0;font-size:16px;color:var(--text)">' + esc(a.name) + '</h2><span class="tag ' + st[1] + '">' + esc(a.statusLabel || st[0]) + '</span></div>' +
+        '<div class="bar"><h2 class="grow" style="margin:0;text-transform:none;letter-spacing:0;font-size:16px;color:var(--text)">' + esc(a.name) + '</h2>' + (a.typeLabel ? '<span class="tag">' + esc(a.typeLabel) + '</span>' : '') + '<span class="tag ' + st[1] + '">' + esc(a.statusLabel || st[0]) + '</span></div>' +
         (a.reviewed_by ? '<p class="hint" style="margin:-4px 0 12px">Last update by ' + esc(a.reviewed_by) + '</p>' : '') +
         (a.deny_reason ? '<div class="notice" style="margin-bottom:12px">Denied: ' + esc(a.deny_reason) + '</div>' : '') +
         (a.interview_msg ? '<div class="notice" style="margin-bottom:12px">Interview: ' + esc(a.interview_msg) + '</div>' : '') +
         (a.training_msg ? '<div class="notice" style="margin-bottom:12px">Training: ' + esc(a.training_msg) + '</div>' : '') +
         votes + '<div class="section">' + (answers || '<div class="empty">No answers.</div>') + '</div>' +
-        (open ? '<div class="section"><div class="bar"><button class="btn pri" id="accept">Accept &amp; hire</button>' + (a.status !== 'training' ? '<button class="btn" id="interview">Invite to interview</button>' : '') + '<button class="btn" id="training">' + (a.status === 'training' ? 'Edit training' : 'Needs training') + '</button><button class="btn bad" id="deny">Deny</button></div></div>' : '') +
+        (open ? '<div class="section"><div class="bar"><button class="btn pri" id="accept">' + (a.onAccept === 'promote' ? 'Accept &amp; promote' : 'Accept &amp; hire') + '</button>' + (a.status !== 'training' ? '<button class="btn" id="interview">Invite to interview</button>' : '') + '<button class="btn" id="training">' + (a.status === 'training' ? 'Edit training' : 'Needs training') + '</button><button class="btn bad" id="deny">Deny</button></div></div>' : '') +
         '<div class="section"><h2>Manager notes</h2>' + (NATIVE
           ? '<div class="notice">' + (a.notes ? esc(a.notes) : '<span style="color:var(--faint)">No notes yet. Only managers see these.</span>') + '</div>' +
             '<div class="bar" style="margin-top:8px"><span class="grow"></span><button class="btn" id="editNotes">Edit notes</button></div>'
@@ -494,8 +494,10 @@
       }
       if (!open) return;
       $('#accept', el).onclick = function () {
-        var opts = grades.filter(function (gr) { return gr.level < limit; }).map(function (gr) { return { value: gr.level, label: gr.name }; });
-        modal({ title: 'Accept ' + a.name, text: 'They get a contract to sign with this rank.', ok: 'Accept', fields: [{ id: 'grade', label: 'Rank', type: 'select', options: opts, value: opts[0] && opts[0].value }] })
+        var promote = a.onAccept === 'promote';
+        var opts = grades.filter(function (gr) { return gr.level < limit && (!promote || a.memberGrade == null || gr.level > a.memberGrade); }).map(function (gr) { return { value: gr.level, label: gr.name }; });
+        if (!opts.length) { result([false, 'There is no rank you can give.']); return; }
+        modal({ title: (promote ? 'Promote ' : 'Accept ') + a.name, text: promote ? 'Accepting promotes them to this rank.' : 'They get a contract to sign with this rank.', ok: promote ? 'Promote' : 'Accept', fields: [{ id: 'grade', label: 'Rank', type: 'select', options: opts, value: opts[0] && opts[0].value }] })
           .then(function (v) { if (!v) return; return call('accept', job, id, Number(v.grade)).then(function (res) { if (result(res)) back(); }); }).catch(failed);
       };
       var tb = $('#training', el);

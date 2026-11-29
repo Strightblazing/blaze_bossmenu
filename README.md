@@ -250,7 +250,7 @@ Turn the command off with `testCommand = false` once you go live.
 
 ## Building the application form
 
-Boss menu → Applications → **Edit application form**:
+Boss menu → Applications → Hiring settings → **Edit application form** (with more than one application: **Edit form: Hiring**, **Edit form: Command**, ...):
 
 - **Add question**: question text, type (Short answer, Long answer, Number, Dropdown, Checkbox) and Required,
   then what that type needs: min/max length, min/max number, or the dropdown options (one per line, 2-10).
@@ -260,6 +260,29 @@ Boss menu → Applications → **Edit application form**:
 - **Reset to default** deletes the saved form and goes back to `Config.applications.defaultQuestions`.
 
 The applicant's full name always comes from their character. It is never a question.
+
+## More than one application per job (Command, ...)
+
+Every job has the normal **Hiring** application. Add more with `applicationTypes` on the job in config.lua, for
+example a **Command** application that only current members can send:
+
+```lua
+ambulance = {
+    -- ...
+    applicationTypes = {
+        { key = 'command', label = 'Command', description = 'For current members applying for a command position',
+          members = true, minGrade = 2, reviewGrade = nil, onAccept = 'promote' },
+    },
+},
+```
+
+- **members**: `true` = only people who work here can apply (Hiring is only for outsiders). **minGrade**: lowest rank that may apply.
+- **reviewGrade**: lowest rank that sees and reviews these applications (`nil` = every manager; admins always can).
+- **onAccept**: `'promote'` = Accept promotes them to the rank you pick (above their current one); `'hire'` = hire like normal.
+- Each application has its own **form** (built in game), its own **open / closed** switch (Hiring settings) and its own
+  filter in the Applications menu. Applicants pick which one at the application point; when only one is open to them
+  (an outsider at a job with Hiring and Command), the form opens straight away.
+- Add `{ key = 'hiring', enabled = false }` to turn the normal Hiring application off for a job.
 
 ## Config options
 

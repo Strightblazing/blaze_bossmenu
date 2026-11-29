@@ -106,8 +106,13 @@ end
 BM.hooks.applicationUpdate = function(row)
     if F.phoneMail == false then return end
     local jl = label('job', row.job)
+    local kind = row.app_type and row.app_type ~= 'hiring' and BM.appType(row.job, row.app_type) or nil
     local subject, body
-    if row.status == 'accepted' then
+    if row.status == 'accepted' and kind and kind.onAccept == 'promote' then
+        -- a members' application (Command): they were promoted, not hired
+        subject = ('Your %s application: accepted'):format(kind.label)
+        body = ('Hi %s,\n\nGood news: your %s application with %s was accepted. Congratulations on your new role!\n\n%s Management'):format(row.name or '', kind.label, jl, jl)
+    elseif row.status == 'accepted' then
         subject = ('Welcome to %s'):format(jl)
         body = ('Hi %s,\n\nGood news: your application to %s was accepted. Welcome to the team!\n\n%s Management'):format(row.name or '', jl, jl)
     elseif row.status == 'denied' then
@@ -471,7 +476,9 @@ if APPS.enabled then
         register('voteApplication', function(src, job, id, vote)
             if not BM.appsOn('job', job) or not BM.actorLimit(src, 'job', job) then return false, 'You are not a manager here.' end
             id, vote = tonumber(id), tonumber(vote)
-            if not MySQL.scalar.await('SELECT id FROM blaze_boss_applications WHERE id = ? AND job = ?', { id, job }) then return false, 'Application not found.' end
+            local appKind = MySQL.scalar.await('SELECT app_type FROM blaze_boss_applications WHERE id = ? AND job = ?', { id, job })
+            if not appKind then return false, 'Application not found.' end
+            if not BM.canReview(src, job, appKind) then return false, 'Your rank can\'t review this kind of application.' end
             local cid = Bridge.GetCitizenId(src)
             if vote == 1 or vote == -1 then
                 MySQL.query.await('INSERT INTO blaze_boss_app_votes (app_id, citizenid, name, vote) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE vote = VALUES(vote), name = VALUES(name)',

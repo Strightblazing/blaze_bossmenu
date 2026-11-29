@@ -126,6 +126,19 @@ Config = {
             society = 'ambulance',
             -- Allow applications for this job (also needs applications.enabled below)
             applications = true,
+            -- More applications next to the normal Hiring one. Each has its own form (built in game), open / closed switch
+            -- and filter in the Applications menu. Applicants pick which one at the application point.
+            --   key         = short id (letters, numbers, _), never change it once used
+            --   label       = shown to applicants and managers; description = shown in the picker
+            --   members     = true: only people who already work here can apply (false = only outsiders, like Hiring)
+            --   minGrade    = lowest rank that may apply (members only); nil = any rank
+            --   reviewGrade = lowest rank that may see / review these applications; nil = every manager (admins always can)
+            --   onAccept    = 'promote' (pick their new rank) or 'hire'; default: promote for members, hire otherwise
+            -- Add { key = 'hiring', enabled = false } to turn the normal Hiring application off for this job.
+            applicationTypes = {
+                { key = 'command', label = 'Command', description = 'For current members applying for a command position',
+                  members = true, minGrade = 2, reviewGrade = nil, onAccept = 'promote' },
+            },
             -- Show Funds for this job (also needs funds.enabled below)
             funds = true,
             -- Shown on the /jobs board

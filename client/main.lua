@@ -45,11 +45,12 @@ local openGroup -- forward
 ---------------------------------------------------------------------------
 -- Rank picker
 ---------------------------------------------------------------------------
---- Returns the chosen grade level (only ranks below the manager's limit), or nil
-local function pickRank(m, title)
+--- Returns the chosen grade level (only ranks below the manager's limit), or nil.
+--- above = only ranks higher than this one (a promotion)
+local function pickRank(m, title, above)
     local options = {}
     for _, g in ipairs(m.grades or {}) do
-        if g.level < m.limit then options[#options + 1] = { value = tostring(g.level), label = ('%s (%d)'):format(g.name, g.level) } end
+        if g.level < m.limit and (not above or g.level > above) then options[#options + 1] = { value = tostring(g.level), label = ('%s (%d)'):format(g.name, g.level) } end
     end
     if #options == 0 then notify('There is no rank you can give.', 'error') return nil end
     local v = UI.input(title or 'Starting rank', {
@@ -335,10 +336,13 @@ local function questionDialog(existing)
     return q
 end
 
-local function openFormEditor(m)
-    local form = call('getForm', m.name)
+--- key = application type (nil = Hiring)
+local function openFormEditor(m, key)
+    local form = call('getForm', m.name, key)
     if not form then return notify('Applications are off for this job.', 'error') end
     local draft = { intro = form.intro or '', questions = lib.table.deepclone(form.questions or {}) }
+    -- 'EMS' or 'EMS Command' (when the job has more than one application)
+    local what = m.label .. (form.typeLabel and (' ' .. form.typeLabel) or '')
     local dirty = false
     local max = form.maxQuestions or 15
     local show
@@ -399,20 +403,20 @@ local function openFormEditor(m)
                 show()
             end },
             { title = 'Preview form', icon = 'fa-solid fa-eye', description = 'Shows the exact applicant form. Nothing is sent.', onSelect = function()
-                UI.confirm({ header = 'Apply for ' .. m.label, content = (draft.intro ~= '' and draft.intro or 'No intro text.') .. '\n\nYour name is taken from your character automatically.', type = 'info', confirm = 'Continue' })
-                UI.input('Preview · ' .. m.label, buildFields(draft.questions), { submitText = 'Preview only' })
+                UI.confirm({ header = 'Apply for ' .. what, content = (draft.intro ~= '' and draft.intro or 'No intro text.') .. '\n\nYour name is taken from your character automatically.', type = 'info', confirm = 'Continue' })
+                UI.input('Preview · ' .. what, buildFields(draft.questions), { submitText = 'Preview only' })
                 notify('Preview only. Nothing was sent.', 'inform')
                 show()
             end },
             { title = 'Save form', icon = 'fa-solid fa-floppy-disk', description = dirty and 'You have unsaved changes' or 'No changes', disabled = not dirty, onSelect = function()
                 if UI.confirm({ header = 'Save form', content = 'Save this form? New applicants will see it. Applications already sent keep their own questions and answers.', type = 'info', confirm = 'Save' }) then
-                    if result(call('saveForm', m.name, draft)) then dirty = false end
+                    if result(call('saveForm', m.name, draft, form.type)) then dirty = false end
                 end
                 show()
             end },
             { title = 'Reset to default', icon = 'fa-solid fa-rotate-left', description = form.custom and 'Go back to the form in config.lua' or 'Already using the default form', onSelect = function()
-                if UI.confirm({ header = 'Reset form', content = 'Delete the saved form for ' .. m.label .. ' and use the default from config.lua?', type = 'warning', confirm = 'Reset' }) then
-                    if result(call('resetForm', m.name)) then dirty = false return openFormEditor(m) end
+                if UI.confirm({ header = 'Reset form', content = 'Delete the saved form for ' .. what .. ' and use the default from config.lua?', type = 'warning', confirm = 'Reset' }) then
+                    if result(call('resetForm', m.name, form.type)) then dirty = false return openFormEditor(m, key) end
                 end
                 show()
             end },
@@ -424,7 +428,7 @@ local function openFormEditor(m)
                 onSelect = function() openQuestion(i) end,
             }
         end
-        UI.registerMenu({ id = 'blaze_boss_form', title = 'Edit form · ' .. m.label .. (dirty and ' *' or ''), options = options,
+        UI.registerMenu({ id = 'blaze_boss_form', title = 'Edit form · ' .. what .. (dirty and ' *' or ''), options = options,
             onExit = function() if dirty then leave() end end })
         UI.showMenu('blaze_boss_form')
     end
@@ -495,7 +499,7 @@ local function openApp(m, id, filter)
     -- back to the list (same filter), or after an action to the applicant's new status so the result shows right away
     local back = function(newFilter)
         local again = call('getMenu', m.gtype, m.name, m.asAdmin) or m
-        again.fromReview = m.fromReview
+        again.fromReview, again.typeFilter = m.fromReview, m.typeFilter
         openApps(again, newFilter or filter)
     end
     -- reopen this applicant; the list behind it is rebuilt too, so its back arrow shows fresh votes / counts
@@ -518,7 +522,14 @@ local function openApp(m, id, filter)
     local statusLine = (STATUS_LABEL[a.status] or a.statusLabel or a.status)
     if a.reviewed_by then statusLine = statusLine .. ' · by ' .. a.reviewed_by end
     statusLine = statusLine .. ' · sent ' .. ago(a.mins)
-    local meta = { { label = 'Applied for', value = m.label }, { label = 'Sent', value = a.created or '?' } }
+    if a.typeLabel then statusLine = a.typeLabel .. ' · ' .. statusLine end
+    local meta = { { label = 'Applied for', value = m.label .. (a.typeLabel and (' · ' .. a.typeLabel) or '') }, { label = 'Sent', value = a.created or '?' } }
+    local promote = a.onAccept == 'promote'
+    if promote then
+        local rankName
+        for _, g in ipairs(m.grades or {}) do if g.level == a.memberGrade then rankName = g.name end end
+        meta[#meta + 1] = { label = 'Rank now', value = a.memberGrade and (rankName or tostring(a.memberGrade)) or 'No longer works here' }
+    end
     for _, c in ipairs(contact) do meta[#meta + 1] = c end
     if a.interview_msg then meta[#meta + 1] = { label = 'Interview', value = a.interview_msg } end
     if a.training_msg then meta[#meta + 1] = { label = 'Training', value = a.training_msg } end
@@ -549,9 +560,18 @@ local function openApp(m, id, filter)
             if msg and result(call('training', m.name, a.id, msg)) then return back('training') end
             reopen()
         end }
-        options[#options + 1] = { title = 'Accept & hire', description = 'Pick a rank, then confirm', icon = 'fa-solid fa-user-check', iconColor = UI.color.green, onSelect = function()
-            local grade = pickRank(m, 'Hire ' .. a.name)
-            if grade and UI.confirm({ header = 'Accept & hire', content = ('Hire %s into %s?'):format(a.name, m.label), type = 'info', confirm = 'Hire' }) then
+        options[#options + 1] = { title = promote and 'Accept & promote' or 'Accept & hire',
+            description = promote and 'Pick their new rank, then confirm' or 'Pick a rank, then confirm', icon = promote and 'fa-solid fa-arrow-up' or 'fa-solid fa-user-check', iconColor = UI.color.green, onSelect = function()
+            if promote and not a.memberGrade then
+                notify(a.name .. ' doesn\'t work here any more.', 'error')
+                return reopen()
+            end
+            local grade = pickRank(m, (promote and 'Promote ' or 'Hire ') .. a.name, promote and a.memberGrade or nil)
+            local rankName
+            for _, g in ipairs(m.grades or {}) do if g.level == grade then rankName = g.name end end
+            if grade and UI.confirm(promote
+                    and { header = 'Accept & promote', content = ('Accept %s\'s %s application and promote them to %s?'):format(a.name, a.typeLabel or 'application', rankName or grade), type = 'info', confirm = 'Promote' }
+                    or { header = 'Accept & hire', content = ('Hire %s into %s?'):format(a.name, m.label), type = 'info', confirm = 'Hire' }) then
                 if result(call('accept', m.name, a.id, grade)) then return back('accepted') end
             end
             reopen()
@@ -618,20 +638,41 @@ end
 
 --- Hiring settings (accepting on / off, edit form): moved out of the list so the applicants come first
 local function openHiringSettings(m, filter)
-    local options = {
-        { title = 'Accepting applications: ' .. (m.appsOpen and 'On' or 'Off'), icon = m.appsOpen and 'fa-solid fa-toggle-on' or 'fa-solid fa-toggle-off',
-          iconColor = m.appsOpen and UI.color.green or UI.color.grey, description = 'Select to turn ' .. (m.appsOpen and 'off' or 'on'), onSelect = function()
-            local ok, msg, open = call('toggleApplications', m.name)
-            result(ok, msg)
-            if ok then m.appsOpen = open end
-            openApps(m, filter, true) -- the list behind it shows the new state too
-            openHiringSettings(m, filter)
-        end },
-    }
-    if m.formEdit then
-        options[#options + 1] = { title = 'Edit application form', description = 'Name, age, phone and email are added automatically',
-            icon = 'fa-solid fa-pen-to-square', arrow = true, onSelect = function() openFormEditor(m) end }
+    local types = m.appTypes or { { key = 'hiring', label = 'Hiring', open = m.appsOpen, review = true } }
+    local many = #types > 1
+    local options = {}
+    -- one open / closed switch per application (Hiring, Command, ...)
+    if many then options[#options + 1] = section('ACCEPTING APPLICATIONS') end
+    for _, t in ipairs(types) do
+        if t.review ~= false then
+            options[#options + 1] = {
+                title = (many and t.label or 'Accepting applications') .. ': ' .. (t.open and 'On' or 'Off'),
+                icon = t.open and 'fa-solid fa-toggle-on' or 'fa-solid fa-toggle-off', iconColor = t.open and UI.color.green or UI.color.grey,
+                description = (many and t.members and 'Members only · ' or '') .. 'Select to turn ' .. (t.open and 'off' or 'on'),
+                onSelect = function()
+                    local ok, msg, open = call('toggleApplications', m.name, t.key)
+                    result(ok, msg)
+                    if ok then
+                        t.open = open
+                        m.anyAppsOpen = false
+                        for _, x in ipairs(types) do m.anyAppsOpen = m.anyAppsOpen or x.open end
+                        if t.key == 'hiring' then m.appsOpen = open end
+                    end
+                    openApps(m, filter, true) -- the list behind it shows the new state too
+                    openHiringSettings(m, filter)
+                end,
+            }
+        end
     end
+    if m.formEdit then
+        if many then options[#options + 1] = section('APPLICATION FORMS') end
+        for _, t in ipairs(types) do
+            options[#options + 1] = { title = many and ('Edit form: ' .. t.label) or 'Edit application form',
+                description = 'Name, age, phone and email are added automatically',
+                icon = 'fa-solid fa-pen-to-square', arrow = true, onSelect = function() openFormEditor(m, t.key) end }
+        end
+    end
+    if many and m.clearApps then options[#options + 1] = section('DATA') end
     if m.clearApps then
         options[#options + 1] = { title = 'Clear application data', description = 'Delete old or all applications (can\'t be undone)',
             icon = 'fa-solid fa-trash-can', iconColor = UI.color.red, onSelect = function()
@@ -669,14 +710,40 @@ end
 
 --- The Applications list. noShow = only rebuild it (so a submenu's back arrow shows fresh data).
 openApps = function(m, filter, noShow)
-    local counts = call('getApplicationCounts', m.name) or {}
+    -- application types this manager can review (Hiring, Command, ...); m.typeFilter = only one of them
+    local types = {}
+    for _, t in ipairs(m.appTypes or {}) do if t.review ~= false then types[#types + 1] = t end end
+    local many = #types > 1
+    if not many then m.typeFilter = nil end
+    local counts = call('getApplicationCounts', m.name, m.typeFilter) or {}
     local why
     if not filter then filter, why = defaultFilter(counts) end
-    local list = call('getApplications', m.name, filter) or {}
+    local list = call('getApplications', m.name, filter, m.typeFilter) or {}
     local showing = FILTER_BY[filter]
+    local anyOpen = m.anyAppsOpen
+    if anyOpen == nil then anyOpen = m.appsOpen end
+
+    local options = {}
+    -- which application (only when the job has more than one): All, Hiring, Command, ... with open counts
+    if many then
+        options[#options + 1] = section('APPLICATION')
+        local allOpen = 0
+        for _, t in ipairs(types) do allOpen = allOpen + ((counts.byType or {})[t.key] or 0) end
+        options[#options + 1] = { title = ('All (%d open)'):format(allOpen), description = not m.typeFilter and 'Showing now' or 'Every application',
+            icon = not m.typeFilter and 'fa-solid fa-circle-check' or 'fa-solid fa-layer-group', iconColor = UI.color.grey,
+            onSelect = function() m.typeFilter = nil openApps(m, filter) end }
+        for _, t in ipairs(types) do
+            local active = m.typeFilter == t.key
+            options[#options + 1] = { title = ('%s (%d open)'):format(t.label, (counts.byType or {})[t.key] or 0),
+                description = active and 'Showing now' or ((t.members and 'Members only' or 'New hires') .. ' · ' .. (t.open and 'Open' or 'Closed')),
+                icon = active and 'fa-solid fa-circle-check' or (t.members and 'fa-solid fa-user-tie' or 'fa-solid fa-file-signature'),
+                iconColor = t.open and UI.color.blue or UI.color.grey,
+                onSelect = function() m.typeFilter = t.key openApps(m, filter) end }
+        end
+    end
 
     -- filters first; Withdrawn only shows when it has applications (or you're on it)
-    local options = { section('FILTER') }
+    options[#options + 1] = section('FILTER')
     for _, f in ipairs(FILTERS) do
         local n, active = counts[f.key] or 0, f.key == filter
         if n > 0 or active or not f.hideEmpty then
@@ -693,6 +760,7 @@ openApps = function(m, filter, noShow)
     options[#options + 1] = section(('SHOWING: %s · %d'):format((showing and showing.title or filter):upper(), #list), why)
     for _, a in ipairs(list) do
         local line = ('#%d · %s'):format(a.id, ago(a.mins))
+        if many and not m.typeFilter and a.typeLabel then line = ('#%d · %s · %s'):format(a.id, a.typeLabel, ago(a.mins)) end
         if a.up then line = line .. (' · %d for · %d against'):format(a.up, a.down or 0) end
         if filter == 'all' then line = line .. ' · ' .. (STATUS_LABEL[a.status] or a.status) end
         options[#options + 1] = {
@@ -705,14 +773,23 @@ openApps = function(m, filter, noShow)
     if #list == 0 then options[#options + 1] = { title = 'No applications in this category', disabled = true } end
 
     options[#options + 1] = section('SETTINGS')
+    local accepting
+    if many then
+        local on = {}
+        for _, t in ipairs(types) do if t.open then on[#on + 1] = t.label end end
+        accepting = #on > 0 and table.concat(on, ', ') or 'none'
+    else
+        accepting = m.appsOpen and 'On' or 'Off'
+    end
     options[#options + 1] = { title = 'Hiring settings', icon = 'fa-solid fa-gear', arrow = true,
-        description = ('Accepting: %s%s'):format(m.appsOpen and 'On' or 'Off', m.formEdit and ' · Edit the form' or ''),
+        description = ('Accepting: %s%s'):format(accepting, m.formEdit and (many and ' · Edit the forms' or ' · Edit the form') or ''),
         onSelect = function() openHiringSettings(m, filter) end }
 
     -- opened from a review point: no "back" to the boss menu (they may not be at a desk)
-    UI.registerMenu({ id = 'blaze_boss_apps', title = ('Applications · %s (%s)'):format(m.label, m.appsOpen and 'Open' or 'Closed'),
+    local typeName = m.typeFilter and (function() for _, t in ipairs(types) do if t.key == m.typeFilter then return t.label end end end)()
+    UI.registerMenu({ id = 'blaze_boss_apps', title = ('Applications · %s%s (%s)'):format(m.label, typeName and (' · ' .. typeName) or '', anyOpen and 'Open' or 'Closed'),
         menu = not m.fromReview and 'blaze_boss_main' or nil, options = options,
-        headerIcon = 'fa-solid fa-file-signature', headerIconColor = m.appsOpen and UI.color.green or UI.color.grey })
+        headerIcon = 'fa-solid fa-file-signature', headerIconColor = anyOpen and UI.color.green or UI.color.grey })
     if not noShow then UI.showMenu('blaze_boss_apps') end
 end
 
@@ -899,9 +976,9 @@ openGroup = function(gtype, name, fromPicker, asAdmin)
         local new = m.newApps or 0
         options[#options + 1] = { title = 'Applications', icon = 'fa-solid fa-file-signature', arrow = true,
             description = ('%d new%s%s · %s'):format(new, (m.interviews or 0) > 0 and (' · %d interview%s'):format(m.interviews, m.interviews == 1 and '' or 's') or '',
-                (m.training or 0) > 0 and (' · %d in training'):format(m.training) or '', m.appsOpen and 'Open' or 'Closed'),
+                (m.training or 0) > 0 and (' · %d in training'):format(m.training) or '', (m.anyAppsOpen or m.appsOpen) and 'Open' or 'Closed'),
             onSelect = function() openApps(m) end,
-            keybind = new > 0 and (new .. ' new') or (m.appsOpen and 'Open' or 'Closed'), iconAnimation = new > 0 and 'beat' or nil }
+            keybind = new > 0 and (new .. ' new') or ((m.anyAppsOpen or m.appsOpen) and 'Open' or 'Closed'), iconAnimation = new > 0 and 'beat' or nil }
     end
     if m.funds then
         options[#options + 1] = { title = 'Funds', description = 'Balance: ' .. money(m.balance), icon = 'fa-solid fa-building-columns', arrow = true, onSelect = function() openFunds(m) end,
@@ -972,11 +1049,11 @@ exports('openBossMenu', function(job) openBossMenu(job, 'job') end)
 ---------------------------------------------------------------------------
 -- Applicants
 ---------------------------------------------------------------------------
-local function openApplication(job)
-    if not Config.jobs[job] then return end
-    local form = call('getForm', job)
+local function applyFor(job, key)
+    local form = call('getForm', job, key)
     if not form then return notify('This job doesn\'t take applications.', 'error', 'Application') end
-    if not form.open then return notify(('%s is not accepting applications right now.'):format(form.label), 'error', 'Application') end
+    local what = form.label .. (form.typeLabel and form.type ~= 'hiring' and (' ' .. form.typeLabel) or '')
+    if not form.open then return notify(('%s is not accepting applications right now.'):format(what), 'error', 'Application') end
     -- phone number and email come from their phone; when one is required but not set up, say so before the form
     if form.contactMissing then return notify(form.contactMissing, 'error', 'Application') end
     local contact = form.contact or {}
@@ -986,7 +1063,7 @@ local function openApplication(job)
     local note = #reach > 0
         and ('The hiring team will reach you at the %s on your application, so make sure they\'re yours and up to date.'):format(table.concat(reach, ' and '))
         or 'Answer honestly. The hiring team reads every application.'
-    if not UI.confirm({ header = 'Apply for ' .. form.label, content = (form.intro ~= '' and form.intro or 'Thanks for your interest in joining us. Fill in the form below to apply.') .. '\n\n' .. note,
+    if not UI.confirm({ header = 'Apply for ' .. what, content = (form.intro ~= '' and form.intro or 'Thanks for your interest in joining us. Fill in the form below to apply.') .. '\n\n' .. note,
             type = 'info', confirm = 'Start' }) then return end
     -- shown at the top of the form, filled in and locked (the server reads them from the phone again on send)
     local fixed = {}
@@ -998,17 +1075,46 @@ local function openApplication(job)
     while true do
         fields = buildFields(form.applyQuestions or form.questions, answers)
         for i = #fixed, 1, -1 do table.insert(fields, 1, fixed[i]) end
-        local v = UI.input('Apply · ' .. form.label, fields, { submitText = 'Send application' })
+        local v = UI.input('Apply · ' .. what, fields, { submitText = 'Send application' })
         if not v then return end
         local own = {}
         for i = #fixed + 1, #fields do own[i - #fixed] = v[i] end -- the form's own answers, without the phone / email lines
         v = own
-        local ok, msg = call('submitApplication', job, v)
+        local ok, msg = call('submitApplication', job, v, form.type)
         if ok then return notify(msg, 'success', 'Application') end
         notify(msg or 'Your application could not be sent.', 'error', 'Application')
-        if msg and (msg:find('already') or msg:find('not accepting') or msg:find('denied') or msg:find('turned off') or msg:find('doesn\'t take') or msg:find('before you apply') or msg:find('at least %d+ to work here')) then return end
+        if msg and (msg:find('already') or msg:find('not accepting') or msg:find('denied') or msg:find('turned off') or msg:find('doesn\'t take')
+            or msg:find('before you apply') or msg:find('at least %d+ to work here') or msg:find('can apply') or msg:find('or higher') or msg:find('doesn\'t exist')) then return end
         answers = v
     end
+end
+
+--- Apply at a job. With more than one application (Hiring, Command, ...) the player picks one first;
+--- when only one is open to them, it goes straight to that form.
+local function openApplication(job)
+    if not Config.jobs[job] then return end
+    local d = call('getApplyTypes', job)
+    if not d or not d.types or #d.types == 0 then return notify('This job doesn\'t take applications.', 'error', 'Application') end
+    if #d.types == 1 then
+        local t = d.types[1]
+        if not t.ok then return notify(t.why == 'Not accepting applications right now' and ('%s is not accepting applications right now.'):format(d.label) or (t.why .. '.'), 'error', 'Application') end
+        return applyFor(job, t.key)
+    end
+    local usable = {}
+    for _, t in ipairs(d.types) do if t.ok then usable[#usable + 1] = t end end
+    -- only one they can use (for example outsiders: just Hiring): skip the picker
+    if #usable == 1 and not usable[1].members then return applyFor(job, usable[1].key) end
+    local options = {}
+    for _, t in ipairs(d.types) do
+        options[#options + 1] = {
+            title = t.label, description = t.ok and (t.description or 'Apply') or t.why, disabled = not t.ok, arrow = t.ok,
+            icon = t.members and 'fa-solid fa-user-tie' or 'fa-solid fa-file-signature', iconColor = t.ok and UI.color.blue or UI.color.grey,
+            onSelect = function() applyFor(job, t.key) end,
+        }
+    end
+    UI.registerMenu({ id = 'blaze_boss_apply_pick', title = 'Apply · ' .. d.label, options = options, headerIcon = 'fa-solid fa-file-signature',
+        subtitle = 'Pick an application' })
+    UI.showMenu('blaze_boss_apply_pick')
 end
 exports('openApplication', openApplication)
 
@@ -1056,7 +1162,7 @@ local function openMyApplication(a, job)
             openMyApplications(job)
         end }
     end
-    UI.registerMenu({ id = 'blaze_boss_myapp', title = ('%s · Application #%d'):format(a.jobLabel, a.id), menu = 'blaze_boss_myapps', options = options })
+    UI.registerMenu({ id = 'blaze_boss_myapp', title = ('%s%s · Application #%d'):format(a.jobLabel, a.typeLabel and (' ' .. a.typeLabel) or '', a.id), menu = 'blaze_boss_myapps', options = options })
     UI.showMenu('blaze_boss_myapp')
 end
 
@@ -1067,7 +1173,7 @@ openMyApplications = function(job)
     local options = {}
     for _, a in ipairs(list) do
         options[#options + 1] = {
-            title = a.jobLabel, description = ('%s · %s'):format(a.statusLabel or a.status, a.created or ''),
+            title = a.jobLabel .. (a.typeLabel and (' · ' .. a.typeLabel) or ''), description = ('%s · %s'):format(a.statusLabel or a.status, a.created or ''),
             icon = STATUS_ICON[a.status] or 'fa-solid fa-file', iconColor = STATUS_COLOR[a.status], arrow = true,
             onSelect = function() openMyApplication(a, job) end,
         }

@@ -228,6 +228,7 @@ local function createTables()
         `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
         `citizenid` VARCHAR(64) NOT NULL,
         `job` VARCHAR(64) NOT NULL,
+        `app_type` VARCHAR(32) NOT NULL DEFAULT 'hiring',
         `name` VARCHAR(128) NOT NULL,
         `answers` LONGTEXT NOT NULL,
         `status` VARCHAR(16) NOT NULL DEFAULT 'new',
@@ -289,6 +290,10 @@ local function createTables()
     -- 1.2.4: "Needs training" step between interview and hire, with its own message to the applicant
     if (MySQL.scalar.await("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'blaze_boss_applications' AND COLUMN_NAME = 'training_msg'") or 0) == 0 then
         MySQL.query.await('ALTER TABLE `blaze_boss_applications` ADD COLUMN `training_msg` TEXT NULL AFTER `interview_msg`')
+    end
+    -- 1.2.5: application types (Hiring, Command, ...); older applications are Hiring
+    if (MySQL.scalar.await("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'blaze_boss_applications' AND COLUMN_NAME = 'app_type'") or 0) == 0 then
+        MySQL.query.await("ALTER TABLE `blaze_boss_applications` ADD COLUMN `app_type` VARCHAR(32) NOT NULL DEFAULT 'hiring' AFTER `job`")
     end
     -- Member extras: hire date + probation (rows exist for people hired through blaze_bossmenu)
     MySQL.query.await([[CREATE TABLE IF NOT EXISTS `blaze_boss_members` (
@@ -571,18 +576,72 @@ local function syncPoints() TriggerClientEvent(RES .. ':client:points', -1, allP
 ---------------------------------------------------------------------------
 local TYPES = { input = true, textarea = true, number = true, select = true, checkbox = true }
 
-local function currentForm(job)
-    local f = forms[job]
+---------------------------------------------------------------------------
+-- Application types: every job has Hiring (people from outside); config.lua > jobs[job].applicationTypes adds more,
+-- for example Command (current members applying for a command rank). Each type has its own form, open / closed
+-- switch, who can apply, who can review, and what Accept does (hire or promote).
+---------------------------------------------------------------------------
+local HIRING = 'hiring'
+
+local function normType(t, base)
+    local out = {}
+    for k, v in pairs(base or {}) do out[k] = v end
+    for k, v in pairs(t or {}) do out[k] = v end
+    out.label = tostring(out.label or out.key)
+    out.members = out.members == true
+    out.minGrade, out.reviewGrade = tonumber(out.minGrade), tonumber(out.reviewGrade)
+    if out.onAccept ~= 'hire' and out.onAccept ~= 'promote' then out.onAccept = out.members and 'promote' or 'hire' end
+    return out
+end
+
+--- The job's application types, in order: Hiring first (unless turned off), then the ones from config
+local function appTypes(job)
+    local c = groupCfg('job', job) or {}
+    local hiring = { key = HIRING, label = 'Hiring', description = ('Apply to join %s'):format(c.label or job), members = false, onAccept = 'hire' }
+    local list, extra = {}, {}
+    for _, t in ipairs(c.applicationTypes or {}) do
+        -- keys are stored with the job name, so keep them short and plain
+        if type(t) == 'table' and type(t.key) == 'string' and t.key:match('^[%w_]+$') and #t.key <= 24 then
+            if t.key == HIRING then hiring = normType(t, hiring) else extra[#extra + 1] = t end
+        end
+    end
+    if hiring.enabled ~= false then list[1] = normType(hiring) end
+    for _, t in ipairs(extra) do
+        if t.enabled ~= false then list[#list + 1] = normType(t) end
+    end
+    return list
+end
+
+local function appType(job, key)
+    key = key or HIRING
+    for _, t in ipairs(appTypes(job)) do if t.key == key then return t end end
+    return nil
+end
+
+--- The label shown for an application's type ('Command'), or nil for plain hiring on a job without other types
+local function appTypeLabel(job, key)
+    key = key or HIRING
+    local t = appType(job, key)
+    if key == HIRING and #appTypes(job) <= 1 then return nil end
+    return t and t.label or key
+end
+
+--- Forms and the open / closed switch are saved per type: Hiring under the job name (as before), others as job#key
+local function formKey(job, key) return (not key or key == HIRING) and job or (job .. '#' .. key) end
+
+local function currentForm(job, key)
+    local f = forms[formKey(job, key)]
     if f then return { intro = f.intro, questions = f.questions, custom = true } end
-    return { intro = APPS.intro or '', questions = APPS.defaultQuestions or {}, custom = false }
+    local t = appType(job, key) or {}
+    return { intro = t.intro or APPS.intro or '', questions = t.questions or APPS.defaultQuestions or {}, custom = false }
 end
 
 --- The questions an applicant answers: the job's form, minus phone / email questions while those come from their phone
 --- (applications.contact), so nobody is asked twice. Saved forms aren't changed.
-local function applicantQuestions(job)
+local function applicantQuestions(job, key)
     local C = APPS.contact or {}
     local out = {}
-    for _, q in ipairs(currentForm(job).questions or {}) do
+    for _, q in ipairs(currentForm(job, key).questions or {}) do
         local label = type(q.label) == 'string' and q.label:lower() or ''
         local text = q.type == 'input' or q.type == 'number' or q.type == 'textarea'
         local plain = label:gsub('[%p]', ''):gsub('^%s+', ''):gsub('%s+$', '')
@@ -594,9 +653,47 @@ local function applicantQuestions(job)
     return out
 end
 
-local function isOpen(job)
-    if appsOpen[job] == nil then return APPS.startOpen ~= false end
-    return appsOpen[job]
+local function isOpen(job, key)
+    local v = appsOpen[formKey(job, key)]
+    if v == nil then
+        local t = key and key ~= HIRING and appType(job, key)
+        if t and t.startOpen ~= nil then return t.startOpen ~= false end
+        return APPS.startOpen ~= false
+    end
+    return v
+end
+
+--- Can this player apply for this type? Returns true, or false and why.
+local function canApplyFor(src, job, t)
+    local grade = Bridge.GetPlayerGroupGrade(src, 'job', job)
+    if t.members then
+        if not grade then return false, ('Only %s members can apply for %s.'):format(groupLabel('job', job), t.label) end
+        if t.minGrade and grade < t.minGrade then
+            local g = Bridge.GetGrade('job', job, t.minGrade)
+            return false, ('You need to be %s or higher to apply for %s.'):format(g and g.name or ('rank ' .. t.minGrade), t.label)
+        end
+        return true
+    end
+    if grade then return false, 'You already work here.' end
+    return true
+end
+
+--- Can this manager review applications of this type? (reviewGrade; admins always can; unknown / removed types: yes)
+local function canReview(src, job, key)
+    local t = appType(job, key)
+    if not t or not t.reviewGrade then return true end
+    if adminFor(src, 'job', job) then return true end
+    local g = Bridge.GetPlayerGroupGrade(src, 'job', job)
+    return g ~= nil and g >= t.reviewGrade
+end
+
+--- SQL condition (and its values) for the applications this manager may see, plus an optional type filter
+local function reviewWhere(src, job, typeKey)
+    if typeKey then return ' AND app_type = ?', { typeKey } end
+    local hide = {}
+    for _, t in ipairs(appTypes(job)) do if not canReview(src, job, t.key) then hide[#hide + 1] = t.key end end
+    if #hide == 0 then return '', {} end
+    return (' AND app_type NOT IN (%s)'):format(('?,'):rep(#hide):sub(1, -2)), hide
 end
 
 --- Strict server-side cleaning of a form sent by the client. Returns clean form or nil, message.
@@ -688,8 +785,14 @@ end
 local STATUS_LABEL = { new = 'Waiting for review', interview = 'Invited to interview', training = 'Needs training', accepted = 'Accepted', denied = 'Denied', withdrawn = 'Withdrawn' }
 
 local function statusMessage(job, row)
-    local label = groupLabel('job', job)
-    if row.status == 'accepted' then return ('Your %s application was accepted. Welcome aboard!'):format(label), 'success' end
+    -- "EMS" for hiring, "EMS Command" for other types
+    local tl = row.app_type and row.app_type ~= HIRING and appTypeLabel(job, row.app_type) or nil
+    local label = groupLabel('job', job) .. (tl and (' ' .. tl) or '')
+    if row.status == 'accepted' then
+        local t = appType(job, row.app_type)
+        if t and t.onAccept == 'promote' then return ('Your %s application was accepted. Congratulations on your new role!'):format(label), 'success' end
+        return ('Your %s application was accepted. Welcome aboard!'):format(label), 'success'
+    end
     if row.status == 'denied' then
         return ('Your %s application was denied.%s'):format(label, row.deny_reason and (' Reason: ' .. row.deny_reason) or ''), 'error'
     end
@@ -697,7 +800,7 @@ local function statusMessage(job, row)
         return ('You are invited to an interview for %s.%s'):format(label, row.interview_msg and (' ' .. row.interview_msg) or ''), 'inform'
     end
     if row.status == 'training' then
-        return ('You passed your %s interview. Finish your training before you are hired.%s'):format(label, row.training_msg and (' ' .. row.training_msg) or ''), 'inform'
+        return ('You passed your %s interview. Finish your training before the final decision.%s'):format(label, row.training_msg and (' ' .. row.training_msg) or ''), 'inform'
     end
     if row.status == 'withdrawn' then return ('You withdrew your %s application.'):format(label), 'inform' end
     return ('Your %s application is waiting for review.'):format(label), 'inform'
@@ -705,7 +808,7 @@ end
 
 --- Tell the applicant now if online, otherwise flag it for their next login
 local function notifyApplicant(id)
-    local row = MySQL.single.await('SELECT id, citizenid, job, name, status, deny_reason, interview_msg, training_msg FROM blaze_boss_applications WHERE id = ?', { id })
+    local row = MySQL.single.await('SELECT id, citizenid, job, app_type, name, status, deny_reason, interview_msg, training_msg FROM blaze_boss_applications WHERE id = ?', { id })
     if not row then return end
     hook('applicationUpdate', row)
     local p = Bridge.GetPlayerByCitizenId(row.citizenid)
@@ -724,7 +827,7 @@ AddEventHandler('QBCore:Server:PlayerLoaded', function(player)
     if not pd then return end
     local src, cid = pd.source, pd.citizenid
     SetTimeout(5000, function()
-        local rows = MySQL.query.await("SELECT id, job, status, deny_reason, interview_msg, training_msg FROM blaze_boss_applications WHERE citizenid = ? AND notified = 0 AND status IN ('accepted','denied','interview','training')", { cid }) or {}
+        local rows = MySQL.query.await("SELECT id, job, app_type, status, deny_reason, interview_msg, training_msg FROM blaze_boss_applications WHERE citizenid = ? AND notified = 0 AND status IN ('accepted','denied','interview','training')", { cid }) or {}
         for _, r in ipairs(rows) do
             local msg, t = statusMessage(r.job, r)
             Bridge.Notify(src, msg, t, 'Application')
@@ -823,7 +926,17 @@ register('getMenu', function(src, gtype, name, asAdmin)
         ownGrade = managerGrade(src, gtype, name),
     }
     if data.apps then
-        data.appsOpen = isOpen(name)
+        -- every application type (Hiring, Command, ...): open or closed, and whether this manager may review it
+        data.appTypes = {}
+        local anyOpen = false
+        for _, t in ipairs(appTypes(name)) do
+            local open = isOpen(name, t.key)
+            anyOpen = anyOpen or open
+            data.appTypes[#data.appTypes + 1] = { key = t.key, label = t.label, description = t.description, open = open,
+                members = t.members, onAccept = t.onAccept, review = canReview(src, name, t.key) }
+        end
+        data.appsOpen = isOpen(name) -- Hiring (the phone / tablet app's switch)
+        data.anyAppsOpen = anyOpen
         data.newApps = MySQL.scalar.await("SELECT COUNT(*) FROM blaze_boss_applications WHERE job = ? AND status = 'new'", { name }) or 0
         data.interviews = MySQL.scalar.await("SELECT COUNT(*) FROM blaze_boss_applications WHERE job = ? AND status = 'interview'", { name }) or 0
         data.training = MySQL.scalar.await("SELECT COUNT(*) FROM blaze_boss_applications WHERE job = ? AND status = 'training'", { name }) or 0
@@ -1127,31 +1240,54 @@ if APPS.enabled then
         return out, missing
     end
 
-    register('getForm', function(src, job)
+    --- The application types of a job for the apply picker: label, description, open, and whether this player may apply (and why not)
+    register('getApplyTypes', function(src, job)
         if not appsOn('job', job) then return nil end
-        local f = currentForm(job)
+        local cid = Bridge.GetCitizenId(src)
+        local out = {}
+        for _, t in ipairs(appTypes(job)) do
+            local ok, why = canApplyFor(src, job, t)
+            if ok and not isOpen(job, t.key) then ok, why = false, 'Not accepting applications right now' end
+            if ok and cid and MySQL.scalar.await("SELECT id FROM blaze_boss_applications WHERE citizenid = ? AND job = ? AND app_type = ? AND status IN ('new','interview','training') LIMIT 1", { cid, job, t.key }) then
+                ok, why = false, 'You already have one waiting for review'
+            end
+            out[#out + 1] = { key = t.key, label = t.label, description = t.description, members = t.members, ok = ok, why = why }
+        end
+        return { label = groupLabel('job', job), types = out }
+    end)
+
+    register('getForm', function(src, job, key)
+        if not appsOn('job', job) then return nil end
+        local t = appType(job, key)
+        if not t then return nil end
+        local f = currentForm(job, t.key)
         local contact, missing = applicantContact(src)
         local age, minAge = APPS.age ~= false and Bridge.GetAge(src) or nil, tonumber(APPS.minAge)
         if not missing and minAge and age and age < minAge then
             missing = ('You need to be at least %d to work here. Come back when you are.'):format(minAge)
         end
         -- questions = the whole form (the form editor); applyQuestions = what the applicant answers (no phone / email)
-        return { intro = f.intro, questions = f.questions, applyQuestions = applicantQuestions(job), custom = f.custom, open = isOpen(job),
-            label = groupLabel('job', job), maxQuestions = APPS.maxQuestions or 15, contact = contact, contactMissing = missing,
+        return { intro = f.intro, questions = f.questions, applyQuestions = applicantQuestions(job, t.key), custom = f.custom, open = isOpen(job, t.key),
+            label = groupLabel('job', job), type = t.key, typeLabel = appTypeLabel(job, t.key), members = t.members,
+            maxQuestions = APPS.maxQuestions or 15, contact = contact, contactMissing = missing,
             applicant = Bridge.GetName(src), age = age }
     end)
 
-    register('submitApplication', function(src, job, answers)
+    register('submitApplication', function(src, job, answers, key)
         if not appsOn('job', job) then return false, 'This job doesn\'t take applications.' end
-        if not isOpen(job) then return false, ('%s is not accepting applications right now.'):format(groupLabel('job', job)) end
+        local t = appType(job, key)
+        if not t then return false, 'That application doesn\'t exist any more.' end
+        local what = groupLabel('job', job) .. (t.key ~= HIRING and (' ' .. t.label) or '')
+        if not isOpen(job, t.key) then return false, ('%s is not accepting applications right now.'):format(what) end
         local cid = Bridge.GetCitizenId(src)
         if not cid then return false, 'Character not loaded.' end
-        if Bridge.GetPlayerGroupGrade(src, 'job', job) then return false, 'You already work here.' end
-        local open = MySQL.scalar.await("SELECT id FROM blaze_boss_applications WHERE citizenid = ? AND job = ? AND status IN ('new','interview','training') LIMIT 1", { cid, job })
+        local allowed, why = canApplyFor(src, job, t)
+        if not allowed then return false, why end
+        local open = MySQL.scalar.await("SELECT id FROM blaze_boss_applications WHERE citizenid = ? AND job = ? AND app_type = ? AND status IN ('new','interview','training') LIMIT 1", { cid, job, t.key })
         if open then return false, 'You already have an application waiting for review.' end
         local hours = tonumber(APPS.denyCooldownHours) or 0
         if hours > 0 then
-            local recent = MySQL.scalar.await("SELECT id FROM blaze_boss_applications WHERE citizenid = ? AND job = ? AND status = 'denied' AND updated_at > (NOW() - INTERVAL ? HOUR) LIMIT 1", { cid, job, hours })
+            local recent = MySQL.scalar.await("SELECT id FROM blaze_boss_applications WHERE citizenid = ? AND job = ? AND app_type = ? AND status = 'denied' AND updated_at > (NOW() - INTERVAL ? HOUR) LIMIT 1", { cid, job, t.key, hours })
             if recent then return false, ('Your last application was denied. You can apply again %d hours after the denial.'):format(hours) end
         end
         -- phone number and email come from their phone here (never from the form), and must be set up when required
@@ -1162,16 +1298,17 @@ if APPS.enabled then
         if minAge and age and age < minAge then
             return false, ('You need to be at least %d to work here. Come back when you are.'):format(minAge)
         end
-        local snapshot, err, badIndex = validateAnswers(applicantQuestions(job), answers)
+        local snapshot, err, badIndex = validateAnswers(applicantQuestions(job, t.key), answers)
         if not snapshot then return false, err, badIndex end
         if contact.email then table.insert(snapshot, 1, { label = 'Email', type = 'input', answer = contact.email, contact = true }) end
         if contact.phone then table.insert(snapshot, 1, { label = 'Phone number', type = 'input', answer = contact.phone, contact = true }) end
         if age then table.insert(snapshot, 1, { label = 'Age', type = 'number', answer = age, contact = true }) end
         local name = Bridge.GetName(src)
-        MySQL.insert.await('INSERT INTO blaze_boss_applications (citizenid, job, name, answers) VALUES (?, ?, ?, ?)', { cid, job, name, json.encode(snapshot) })
+        MySQL.insert.await('INSERT INTO blaze_boss_applications (citizenid, job, app_type, name, answers) VALUES (?, ?, ?, ?, ?)', { cid, job, t.key, name, json.encode(snapshot) })
+        -- tell the managers who can review this type
         for target in pairs(Bridge.GetPlayers() or {}) do
-            if target ~= src and managerGrade(target, 'job', job) then
-                Bridge.Notify(target, ('New job application from %s'):format(name), 'inform', groupLabel('job', job))
+            if target ~= src and managerGrade(target, 'job', job) and canReview(target, job, t.key) then
+                Bridge.Notify(target, t.key == HIRING and ('New job application from %s'):format(name) or ('New %s application from %s'):format(t.label, name), 'inform', groupLabel('job', job))
             end
         end
         return true, 'Application sent. Managers will review it.'
@@ -1180,7 +1317,7 @@ if APPS.enabled then
     register('getMyApplicationStatus', function(src, job)
         if not appsOn('job', job) then return nil end
         local cid = Bridge.GetCitizenId(src)
-        local row = MySQL.single.await('SELECT status, deny_reason, interview_msg FROM blaze_boss_applications WHERE citizenid = ? AND job = ? ORDER BY id DESC LIMIT 1', { cid, job })
+        local row = MySQL.single.await('SELECT app_type, status, deny_reason, interview_msg, training_msg FROM blaze_boss_applications WHERE citizenid = ? AND job = ? ORDER BY id DESC LIMIT 1', { cid, job })
         if not row then return { none = true } end
         local msg, t = statusMessage(job, row)
         return { status = row.status, label = STATUS_LABEL[row.status], message = msg, type = t }
@@ -1193,7 +1330,7 @@ if APPS.enabled then
         if not cid then return {} end
         if job ~= nil and not appsOn('job', job) then return {} end
         local hours = tonumber(APPS.denyCooldownHours) or 0
-        local rows = MySQL.query.await(([[SELECT id, job, status, answers, deny_reason, interview_msg, training_msg, reviewed_by,
+        local rows = MySQL.query.await(([[SELECT id, job, app_type, status, answers, deny_reason, interview_msg, training_msg, reviewed_by,
                 DATE_FORMAT(created_at, '%%m-%%d-%%Y %%H:%%i') AS created, DATE_FORMAT(updated_at, '%%m-%%d-%%Y %%H:%%i') AS updated,
                 DATE_FORMAT(updated_at + INTERVAL ? HOUR, '%%m-%%d-%%Y %%H:%%i') AS reapply_at,
                 (updated_at + INTERVAL ? HOUR > NOW()) AS cooling
@@ -1204,11 +1341,12 @@ if APPS.enabled then
             if appsOn('job', r.job) then
                 local msg = statusMessage(r.job, r)
                 out[#out + 1] = {
-                    id = r.id, job = r.job, jobLabel = groupLabel('job', r.job), status = r.status, statusLabel = STATUS_LABEL[r.status],
+                    id = r.id, job = r.job, jobLabel = groupLabel('job', r.job), typeLabel = appTypeLabel(r.job, r.app_type),
+                    status = r.status, statusLabel = STATUS_LABEL[r.status],
                     message = msg, answers = json.decode(r.answers) or {}, denyReason = r.deny_reason, interviewMsg = r.interview_msg, trainingMsg = r.training_msg,
                     reviewedBy = r.reviewed_by, created = r.created, updated = r.updated,
                     reapplyAt = (r.status == 'denied' and hours > 0 and (r.cooling == 1 or r.cooling == true)) and r.reapply_at or nil,
-                    open = isOpen(r.job),
+                    open = isOpen(r.job, r.app_type),
                 }
             end
         end
@@ -1217,8 +1355,11 @@ if APPS.enabled then
         return out
     end)
 
-    register('getApplications', function(src, job, filter)
+    --- typeKey (optional) = only that application type. Types this manager can't review (reviewGrade) are left out.
+    register('getApplications', function(src, job, filter, typeKey)
         if not managerCheck(src, job) then return nil end
+        if typeKey ~= nil and (type(typeKey) ~= 'string' or not canReview(src, job, typeKey)) then return {} end
+        local tw, tv = reviewWhere(src, job, typeKey)
         local where = "status IN ('new','interview','training')"
         if filter == 'accepted' then where = "status = 'accepted'"
         elseif filter == 'denied' then where = "status = 'denied'"
@@ -1230,9 +1371,11 @@ if APPS.enabled then
         local votes = APPS.votes and [[,
                 (SELECT COUNT(*) FROM blaze_boss_app_votes v WHERE v.app_id = a.id AND v.vote > 0) AS up,
                 (SELECT COUNT(*) FROM blaze_boss_app_votes v WHERE v.app_id = a.id AND v.vote < 0) AS down]] or ''
-        local rows = MySQL.query.await(([[SELECT a.id, a.name, a.status, a.answers, DATE_FORMAT(a.created_at, '%%m-%%d-%%Y %%H:%%i') AS created,
+        local params = { job }
+        for _, v in ipairs(tv) do params[#params + 1] = v end
+        local rows = MySQL.query.await(([[SELECT a.id, a.name, a.status, a.app_type, a.answers, DATE_FORMAT(a.created_at, '%%m-%%d-%%Y %%H:%%i') AS created,
                 TIMESTAMPDIFF(MINUTE, a.created_at, NOW()) AS mins%s
-            FROM blaze_boss_applications a WHERE a.job = ? AND %s ORDER BY a.id DESC LIMIT 100]]):format(votes, where), { job }) or {}
+            FROM blaze_boss_applications a WHERE a.job = ? AND %s%s ORDER BY a.id DESC LIMIT 100]]):format(votes, where, tw), params) or {}
         -- each row: vote counts, minutes since sent, and a hover peek (age, phone, first answer) for the list
         for _, r in ipairs(rows) do
             local peek = {}
@@ -1250,6 +1393,7 @@ if APPS.enabled then
             end
             r.peek = peek
             r.answers = nil
+            r.typeLabel = appTypeLabel(job, r.app_type)
             r.mins = tonumber(r.mins)
             r.up, r.down = tonumber(r.up), tonumber(r.down)
         end
@@ -1257,13 +1401,22 @@ if APPS.enabled then
     end)
 
     --- How many applications this job has per status (the Applications menu's filters), and in all
-    register('getApplicationCounts', function(src, job)
+    --- typeKey (optional) = only that type. Also byType = open applications (to review / interview / training) per type.
+    register('getApplicationCounts', function(src, job, typeKey)
         if not managerCheck(src, job) then return nil end
-        local out = { all = 0, new = 0, interview = 0, training = 0, accepted = 0, denied = 0, withdrawn = 0 }
-        for _, r in ipairs(MySQL.query.await('SELECT status, COUNT(*) AS n FROM blaze_boss_applications WHERE job = ? GROUP BY status', { job }) or {}) do
+        local out = { all = 0, new = 0, interview = 0, training = 0, accepted = 0, denied = 0, withdrawn = 0, byType = {}, totalByType = {} }
+        if typeKey ~= nil and (type(typeKey) ~= 'string' or not canReview(src, job, typeKey)) then return out end
+        local tw, tv = reviewWhere(src, job, nil)
+        local params = { job }
+        for _, v in ipairs(tv) do params[#params + 1] = v end
+        for _, r in ipairs(MySQL.query.await(('SELECT app_type, status, COUNT(*) AS n FROM blaze_boss_applications WHERE job = ?%s GROUP BY app_type, status'):format(tw), params) or {}) do
             local n = tonumber(r.n) or 0
-            if out[r.status] ~= nil then out[r.status] = n end
-            out.all = out.all + n
+            out.totalByType[r.app_type] = (out.totalByType[r.app_type] or 0) + n
+            if r.status == 'new' or r.status == 'interview' or r.status == 'training' then out.byType[r.app_type] = (out.byType[r.app_type] or 0) + n end
+            if not typeKey or r.app_type == typeKey then
+                if out[r.status] ~= nil then out[r.status] = out[r.status] + n end
+                out.all = out.all + n
+            end
         end
         return out
     end)
@@ -1271,9 +1424,14 @@ if APPS.enabled then
     register('getApplication', function(src, job, id)
         if not managerCheck(src, job) then return nil end
         local row = loadApp(job, id)
-        if not row then return nil end
+        if not row or not canReview(src, job, row.app_type) then return nil end
         row.answers = json.decode(row.answers) or {}
         row.statusLabel = STATUS_LABEL[row.status]
+        -- its type: label, what Accept does, and (for promotions) their rank now
+        local t = appType(job, row.app_type)
+        row.typeLabel = appTypeLabel(job, row.app_type)
+        row.onAccept = t and t.onAccept or 'hire'
+        if row.onAccept == 'promote' then row.memberGrade = Bridge.GetMemberGrade(row.citizenid, 'job', job) end
         if APPS.votes then
             local me = Bridge.GetCitizenId(src)
             row.votes = { up = 0, down = 0, mine = 0, voters = {} }
@@ -1296,6 +1454,7 @@ if APPS.enabled then
         if not limit then return false, err end
         local row = loadApp(job, id)
         if not row then return false, 'Application not found.' end
+        if not canReview(src, job, row.app_type) then return false, 'Your rank can\'t review this kind of application.' end
         if row.status ~= 'new' and row.status ~= 'interview' then return false, 'This application was already decided.' end
         msg = cleanText(msg, 300)
         if not msg or #msg < 1 then return false, 'Write a message for the applicant.' end
@@ -1311,6 +1470,7 @@ if APPS.enabled then
         if not limit then return false, err end
         local row = loadApp(job, id)
         if not row then return false, 'Application not found.' end
+        if not canReview(src, job, row.app_type) then return false, 'Your rank can\'t review this kind of application.' end
         if row.status ~= 'new' and row.status ~= 'interview' and row.status ~= 'training' then return false, 'This application was already decided.' end
         msg = cleanText(msg, 300)
         if not msg or #msg < 1 then return false, 'Write what training they need.' end
@@ -1325,16 +1485,32 @@ if APPS.enabled then
         if not limit then return false, err end
         local row = loadApp(job, id)
         if not row then return false, 'Application not found.' end
+        if not canReview(src, job, row.app_type) then return false, 'Your rank can\'t review this kind of application.' end
         if row.status ~= 'new' and row.status ~= 'interview' and row.status ~= 'training' then return false, 'This application was already decided.' end
         grade = tonumber(grade)
         if not grade or not Bridge.GetGrade('job', job, grade) then return false, 'That rank doesn\'t exist.' end
-        if grade >= limit then return false, 'You can only hire up to the rank below yours.' end
-        if Bridge.GetMemberGrade(row.citizenid, 'job', job) then return false, 'They already work here.' end
+        if grade >= limit then return false, 'You can only give ranks below yours.' end
+        local t = appType(job, row.app_type)
+        local current = Bridge.GetMemberGrade(row.citizenid, 'job', job)
+        local applicant = Bridge.GetPlayerByCitizenId(row.citizenid)
+        if t and t.onAccept == 'promote' then
+            -- a members' application (Command): Accept promotes them to the rank picked
+            if not current then return false, 'They don\'t work here any more.' end
+            if grade <= current then return false, ('Pick a rank above their current one (%s).'):format(gradeName('job', job, current)) end
+            local ok, e = Bridge.SetGroup(row.citizenid, 'job', job, grade)
+            if not ok then return false, e or 'Could not promote them.' end
+            MySQL.update.await("UPDATE blaze_boss_applications SET status = 'accepted', reviewed_by = ? WHERE id = ?", { Bridge.GetName(src), row.id })
+            notifyApplicant(row.id)
+            hook('gradeChanged', src, row.citizenid, 'job', job, current, grade, 1)
+            Logs.log('accept', src, ('%s accepted %s\'s %s application and promoted them to %s (%s)'):format(Logs.who(src), row.name, t.label,
+                gradeName('job', job, grade), groupLabel('job', job)), { Job = job, Application = row.id, Target = row.citizenid, Grade = grade, Type = t.key })
+            return true, ('%s was promoted to %s.'):format(row.name, gradeName('job', job, grade))
+        end
+        if current then return false, 'They already work here.' end
         local ok, e = Bridge.SetGroup(row.citizenid, 'job', job, grade)
         if not ok then return false, e or 'Could not hire them.' end
         MySQL.update.await("UPDATE blaze_boss_applications SET status = 'accepted', reviewed_by = ? WHERE id = ?", { Bridge.GetName(src), row.id })
         notifyApplicant(row.id)
-        local applicant = Bridge.GetPlayerByCitizenId(row.citizenid)
         hook('hired', src, row.citizenid, 'job', job, grade, nil, applicant and applicant.PlayerData.source or nil)
         Logs.log('accept', src, ('%s accepted %s into %s as %s'):format(Logs.who(src), row.name, groupLabel('job', job), gradeName('job', job, grade)),
             { Job = job, Application = row.id, Target = row.citizenid, Grade = grade })
@@ -1346,6 +1522,7 @@ if APPS.enabled then
         if not limit then return false, err end
         local row = loadApp(job, id)
         if not row then return false, 'Application not found.' end
+        if not canReview(src, job, row.app_type) then return false, 'Your rank can\'t review this kind of application.' end
         if row.status ~= 'new' and row.status ~= 'interview' and row.status ~= 'training' then return false, 'This application was already decided.' end
         reason = cleanText(reason, 300)
         if not reason or #reason < 1 then return false, 'A reason is required.' end
@@ -1360,6 +1537,7 @@ if APPS.enabled then
         if not limit then return false, err end
         local row = loadApp(job, id)
         if not row then return false, 'Application not found.' end
+        if not canReview(src, job, row.app_type) then return false, 'Your rank can\'t review this kind of application.' end
         note = cleanLong(note or '', 1000) or ''
         -- keep updated_at so a note doesn't restart the denial cooldown
         MySQL.update.await('UPDATE blaze_boss_applications SET notes = ?, updated_at = updated_at WHERE id = ?', { note, row.id })
@@ -1380,33 +1558,46 @@ if APPS.enabled then
         return true, ('Cleared %d application%s.'):format(n, n == 1 and '' or 's')
     end)
 
-    register('toggleApplications', function(src, job)
+    --- key = application type (nil = Hiring)
+    register('toggleApplications', function(src, job, key)
         local limit, err = managerCheck(src, job)
         if not limit then return false, err end
-        local new = not isOpen(job)
-        appsOpen[job] = new
-        MySQL.query.await('INSERT INTO blaze_boss_settings (job, applications_open) VALUES (?, ?) ON DUPLICATE KEY UPDATE applications_open = VALUES(applications_open)', { job, new and 1 or 0 })
-        Logs.log('toggle', src, ('%s %s applications for %s'):format(Logs.who(src), new and 'opened' or 'closed', groupLabel('job', job)), { Job = job, Open = tostring(new) })
-        return true, new and 'Applications are now open.' or 'Applications are now closed.', new
+        local t = appType(job, key)
+        if not t then return false, 'That application doesn\'t exist.' end
+        if not canReview(src, job, t.key) then return false, 'Your rank can\'t change this application.' end
+        local new = not isOpen(job, t.key)
+        local fk = formKey(job, t.key)
+        appsOpen[fk] = new
+        MySQL.query.await('INSERT INTO blaze_boss_settings (job, applications_open) VALUES (?, ?) ON DUPLICATE KEY UPDATE applications_open = VALUES(applications_open)', { fk, new and 1 or 0 })
+        local what = t.key == HIRING and '' or (t.label .. ' ')
+        Logs.log('toggle', src, ('%s %s %sapplications for %s'):format(Logs.who(src), new and 'opened' or 'closed', what, groupLabel('job', job)), { Job = job, Type = t.key, Open = tostring(new) })
+        return true, new and ('%sapplications are now open.'):format(what):gsub('^%l', string.upper) or ('%sapplications are now closed.'):format(what):gsub('^%l', string.upper), new
     end)
 
     if APPS.formEditor then
-        register('saveForm', function(src, job, data)
+        --- key = application type (nil = Hiring)
+        register('saveForm', function(src, job, data, key)
             if not canEditForm(src, job) then return false, 'You can\'t edit this form.' end
+            local t = appType(job, key)
+            if not t then return false, 'That application doesn\'t exist.' end
             local clean, err = sanitizeForm(data)
             if not clean then return false, err end
+            local fk = formKey(job, t.key)
             MySQL.query.await('INSERT INTO blaze_boss_forms (job, intro, questions, updated_by) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE intro = VALUES(intro), questions = VALUES(questions), updated_by = VALUES(updated_by)',
-                { job, clean.intro, json.encode(clean.questions), Bridge.GetName(src) })
-            forms[job] = clean
-            Logs.log('formEdit', src, ('%s saved the %s application form (%d questions)'):format(Logs.who(src), groupLabel('job', job), #clean.questions), { Job = job })
+                { fk, clean.intro, json.encode(clean.questions), Bridge.GetName(src) })
+            forms[fk] = clean
+            Logs.log('formEdit', src, ('%s saved the %s %s application form (%d questions)'):format(Logs.who(src), groupLabel('job', job), t.label, #clean.questions), { Job = job, Type = t.key })
             return true, 'Form saved. New applicants will see it.'
         end)
 
-        register('resetForm', function(src, job)
+        register('resetForm', function(src, job, key)
             if not canEditForm(src, job) then return false, 'You can\'t edit this form.' end
-            MySQL.query.await('DELETE FROM blaze_boss_forms WHERE job = ?', { job })
-            forms[job] = nil
-            Logs.log('formReset', src, ('%s reset the %s application form to default'):format(Logs.who(src), groupLabel('job', job)), { Job = job })
+            local t = appType(job, key)
+            if not t then return false, 'That application doesn\'t exist.' end
+            local fk = formKey(job, t.key)
+            MySQL.query.await('DELETE FROM blaze_boss_forms WHERE job = ?', { fk })
+            forms[fk] = nil
+            Logs.log('formReset', src, ('%s reset the %s %s application form to default'):format(Logs.who(src), groupLabel('job', job), t.label), { Job = job, Type = t.key })
             return true, 'Form reset to the default.'
         end)
     end
@@ -1683,6 +1874,7 @@ BM.register, BM.groupCfg, BM.gkey, BM.appsOn, BM.fundsOn = register, groupCfg, g
 BM.isAdmin, BM.managerGrade, BM.actorLimit, BM.checkTarget = isAdmin, managerGrade, actorLimit, checkTarget
 BM.isRealAdmin = isRealAdmin
 BM.adminFor = adminFor
+BM.appType, BM.appTypeLabel, BM.canReview = appType, appTypeLabel, canReview
 BM.notifyMember, BM.groupLabel, BM.gradeName, BM.cleanText, BM.cleanLong = notifyMember, groupLabel, gradeName, cleanText, cleanLong
 BM.isOpen, BM.activityFor, BM.allPoints, BM.withdrawLeft = isOpen, activityFor, allPoints, withdrawLeft
 BM.clockedIn = clockedIn
