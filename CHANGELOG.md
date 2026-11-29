@@ -15,6 +15,9 @@
   or a `toggle` function. It only shows again if it was on before. Off by default (`hud.hideInMenus = false`).
   Other scripts can use it too: `exports.blaze_bossmenu:HideHud(true / false)` (for example while examining a patient).
   HUDs can also listen to the client event `blaze_bossmenu:client:hud`. `placementHud` still works for older configs.
+- **Time clock at other resources' duty points:** another resource (for example a medical script) can hand over its
+  duty points with the server export `SetDutyPoints`, and open this time clock there with the client export
+  `openTimeClock(job)`. The server still checks the player is at one of those points. Per resource, cleared when it stops.
 - Time clock: the **Department** line shows the job's label from your framework job data (for example
   "San Andreas Fire & Medical Department"), falling back to the boss menu label from config.lua.
 
