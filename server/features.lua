@@ -452,14 +452,14 @@ if FUNDS.enabled and FUNDS.bonuses then
             end
             if #names == 0 then return false, lastErr or 'Nobody was paid.' end
         else
-            if not Banking.withdraw(account, total, 'Bonus: ' .. reason) then return false, ('The account doesn\'t have $%d.'):format(total) end
+            if not Banking.withdraw(account, total, 'Bonus: ' .. reason, src) then return false, ('The account doesn\'t have $%d.'):format(total) end
             for _, target in ipairs(recipients) do
                 if Bridge.AddBank(target, amount, 'Bonus: ' .. reason) then
                     names[#names + 1] = Bridge.GetName(target)
                     Bridge.Notify(target, ('You received a $%d bonus: %s'):format(amount, reason), 'success', gl)
                     celebrate(target, 'BONUS', ('$%d · %s'):format(amount, reason))
                 else
-                    Banking.deposit(account, amount, 'Bonus refund')
+                    Banking.deposit(account, amount, 'Bonus refund', src)
                 end
             end
         end
