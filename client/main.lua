@@ -849,6 +849,16 @@ openFunds = function(m)
                 openFunds(m)
             end }
     end
+    if m.gtype == 'job' and GetResourceState('blaze_banking') == 'started' then
+        -- Blaze Banking: payroll with pay stubs, department cards, and who can touch the money
+        local function bank(tab) return function() exports.blaze_banking:OpenSociety(m.name, tab) end end
+        options[#options + 1] = { title = 'Payroll', description = 'Pay staff for their hours on duty, one person, or a bonus · everyone gets a pay stub',
+            icon = 'fa-solid fa-money-check-dollar', iconColor = '#FF7A3D', onSelect = bank('payroll') }
+        options[#options + 1] = { title = 'Department cards', description = 'Issue cards that charge this account, with weekly limits',
+            icon = 'fa-solid fa-credit-card', iconColor = '#FF7A3D', onSelect = bank('cards') }
+        options[#options + 1] = { title = 'Account access by rank', description = 'Who can view, deposit and withdraw, with daily limits',
+            icon = 'fa-solid fa-user-shield', iconColor = '#FF7A3D', onSelect = bank('funds') }
+    end
     options[#options + 1] = { title = 'Recent history', icon = 'fa-solid fa-clock-rotate-left', menu = 'blaze_boss_funds_history', arrow = true }
     UI.registerMenu({ id = 'blaze_boss_funds', title = 'Funds · ' .. money(d.balance), menu = 'blaze_boss_main', options = options })
     UI.showMenu('blaze_boss_funds')

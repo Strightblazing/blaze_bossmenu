@@ -436,15 +436,31 @@ if FUNDS.enabled and FUNDS.bonuses then
         local left = BM.withdrawLeft(src, gtype, name)
         if left and total > left then return false, ('Your rank can pay out $%d more today.'):format(math.max(0, left)) end
         local account = BM.groupCfg(gtype, name).society
-        if not Banking.withdraw(account, total, 'Bonus: ' .. reason) then return false, ('The account doesn\'t have $%d.'):format(total) end
         local gl, names = label(gtype, name), {}
-        for _, target in ipairs(recipients) do
-            if Bridge.AddBank(target, amount, 'Bonus: ' .. reason) then
-                names[#names + 1] = Bridge.GetName(target)
-                Bridge.Notify(target, ('You received a $%d bonus: %s'):format(amount, reason), 'success', gl)
-                celebrate(target, 'BONUS', ('$%d · %s'):format(amount, reason))
-            else
-                Banking.deposit(account, amount, 'Bonus refund')
+        if GetResourceState('blaze_banking') == 'started' then
+            -- Blaze Banking: each bonus comes out of the society with income tax and a pay stub
+            local lastErr
+            for _, target in ipairs(recipients) do
+                local ok, paid, msg = pcall(function() return exports.blaze_banking:PayBonus(src, account, Bridge.GetCitizenId(target), amount, reason) end)
+                if ok and paid then
+                    names[#names + 1] = Bridge.GetName(target)
+                    Bridge.Notify(target, ('You received a $%d bonus: %s (pay stub in the bank)'):format(amount, reason), 'success', gl)
+                    celebrate(target, 'BONUS', ('$%d · %s'):format(amount, reason))
+                else
+                    lastErr = ok and msg or 'Blaze Banking could not pay the bonus.'
+                end
+            end
+            if #names == 0 then return false, lastErr or 'Nobody was paid.' end
+        else
+            if not Banking.withdraw(account, total, 'Bonus: ' .. reason) then return false, ('The account doesn\'t have $%d.'):format(total) end
+            for _, target in ipairs(recipients) do
+                if Bridge.AddBank(target, amount, 'Bonus: ' .. reason) then
+                    names[#names + 1] = Bridge.GetName(target)
+                    Bridge.Notify(target, ('You received a $%d bonus: %s'):format(amount, reason), 'success', gl)
+                    celebrate(target, 'BONUS', ('$%d · %s'):format(amount, reason))
+                else
+                    Banking.deposit(account, amount, 'Bonus refund')
+                end
             end
         end
         local paid = amount * #names

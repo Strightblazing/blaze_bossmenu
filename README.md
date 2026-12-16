@@ -85,7 +85,7 @@ The boss menu itself uses ox_lib (or Lation UI) menus in game.
 - **Receptionist NPC**: stands behind each applications point and says hello.
 
 **Money**
-- **Bonuses**: pay one employee or everyone on duty from society funds, straight into their bank (`maxBonus` per person).
+- **Bonuses**: pay one employee or everyone on duty from society funds, straight into their bank (`maxBonus` per person). With [Blaze Banking](https://github.com/Strightblazing/blaze_banking), each bonus is taxed and gets a pay stub, and Funds also opens its Payroll, Department cards and account access screens.
 - **Daily withdrawal limits per rank** (`jobs[x].withdrawLimits`), covering withdrawals and bonuses. Admins aren't limited.
 - **Payroll**: pay per rank, and what one paycheck costs for everyone / for staff on duty now.
 
