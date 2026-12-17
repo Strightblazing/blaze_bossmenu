@@ -5,6 +5,8 @@
 - **Blaze Banking:** with [blaze_banking](https://github.com/Strightblazing/blaze_banking) running, bonuses come out of the
   society with income tax (Blaze Economy) and a pay stub for each person, and Funds has **Payroll**, **Department cards**
   and **Account access by rank**, which open those screens in Blaze Banking. Without it nothing changes.
+- **Paychecks** (Blaze Banking 1.4.0+): Funds has a Paychecks entry where the boss picks **Direct deposit** or
+  **Collect at the bank** (paychecks wait at any bank branch until staff collect them), with how much is waiting.
 
 - **More than one application per job:** next to the normal Hiring application, add others with
   `applicationTypes` on a job in config.lua, for example **Command** for current members (the EMS example has it).

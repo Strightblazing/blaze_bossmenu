@@ -798,6 +798,26 @@ end
 ---------------------------------------------------------------------------
 local openFunds
 
+--- Blaze Banking: does this job's automatic paycheck go into the bank, or wait at a branch for staff to collect?
+local function openPaychecks(m, pm)
+    local function pick(mode)
+        if mode == pm.mode then return openFunds(m) end
+        local r = lib.callback.await('blaze_banking:server:societyAction', false, m.name, 'paycheckMode', { mode = mode })
+        result(r and r.ok, r and r.msg)
+        openFunds(m)
+    end
+    local w = pm.waiting or {}
+    UI.registerMenu({ id = 'blaze_boss_paychecks', title = 'Paychecks · ' .. m.label, menu = 'blaze_boss_funds', options = {
+        { title = 'Direct deposit' .. (pm.mode ~= 'collect' and ' (now)' or ''), description = 'Automatic paychecks go straight into staff bank accounts',
+          icon = 'fa-solid fa-building-columns', iconColor = pm.mode ~= 'collect' and UI.color.green or nil, onSelect = function() pick('deposit') end },
+        { title = 'Collect at the bank' .. (pm.mode == 'collect' and ' (now)' or ''), description = 'Paychecks wait at any bank branch until staff collect them, as cash or into checking',
+          icon = 'fa-solid fa-money-check', iconColor = pm.mode == 'collect' and UI.color.green or nil, onSelect = function() pick('collect') end },
+        { title = (w.total or 0) > 0 and ('%s waiting for %d %s'):format(money(w.total), w.people or 0, (w.people or 0) == 1 and 'person' or 'people') or 'Nothing waiting at the bank',
+          description = 'Payroll runs and bonuses always go to the bank', icon = 'fa-solid fa-circle-info', readOnly = true },
+    } })
+    UI.showMenu('blaze_boss_paychecks')
+end
+
 local function moneyDialog(m, kind, confirmAbove)
     local deposit = kind == 'deposit'
     local v = UI.input(deposit and 'Deposit cash' or 'Withdraw cash', {
@@ -858,6 +878,14 @@ openFunds = function(m)
             icon = 'fa-solid fa-credit-card', iconColor = '#FF7A3D', onSelect = bank('cards') }
         options[#options + 1] = { title = 'Account access by rank', description = 'Who can view, deposit and withdraw, with daily limits',
             icon = 'fa-solid fa-user-shield', iconColor = '#FF7A3D', onSelect = bank('funds') }
+        local pm = lib.callback.await('blaze_banking:server:paycheckMode', false, m.name)
+        if pm and pm.on then
+            local collect = pm.mode == 'collect'
+            options[#options + 1] = { title = 'Paychecks: ' .. (collect and 'Collect at the bank' or 'Direct deposit'), arrow = true,
+                description = (collect and 'Staff collect their paychecks at a bank branch' or 'Paychecks go straight into staff bank accounts')
+                    .. (((pm.waiting or {}).total or 0) > 0 and (' · %s waiting'):format(money(pm.waiting.total)) or ''),
+                icon = 'fa-solid fa-money-check', iconColor = '#FF7A3D', onSelect = function() openPaychecks(m, pm) end }
+        end
     end
     options[#options + 1] = { title = 'Recent history', icon = 'fa-solid fa-clock-rotate-left', menu = 'blaze_boss_funds_history', arrow = true }
     UI.registerMenu({ id = 'blaze_boss_funds', title = 'Funds · ' .. money(d.balance), menu = 'blaze_boss_main', options = options })
